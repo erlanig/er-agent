@@ -16,10 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import anthropic
-from anthropic import Anthropic
-from openai import BadRequestError, OpenAI
-
 import settings_store
 from approvals import PENDING_RESULT, make_request, needs_approval
 from tools import execute_tool, tool_specs
@@ -69,8 +65,12 @@ MODELS = {
 }
 
 _RESOLVED: dict[str, tuple[str, str]] = {}
-_RETRYABLE = (anthropic.NotFoundError, anthropic.BadRequestError, anthropic.PermissionDeniedError)
 _reasoning_ok = True
+
+
+def _retryable_errors():
+    import anthropic
+    return (anthropic.NotFoundError, anthropic.BadRequestError, anthropic.PermissionDeniedError)
 
 # --------------------------------------------------------------------------
 # Routing tool: kirim ke model hanya grup yang relevan (prompt lebih kecil = respons lebih cepat)
@@ -215,7 +215,8 @@ def _base_url() -> str:
     return os.environ["BEDROCK_BASE_URL"].rstrip("/")
 
 
-def _openai_client(timeout: float = 65, retries: int = 1) -> OpenAI:
+def _openai_client(timeout: float = 65, retries: int = 1):
+    from openai import OpenAI
     return OpenAI(api_key=os.environ["BEDROCK_API_KEY"], base_url=_base_url(), timeout=timeout, max_retries=retries)
 
 
@@ -250,7 +251,8 @@ def claude_candidates(key: str) -> list[tuple[str, str]]:
     return out
 
 
-def _anthropic_client(base: str, timeout: float = 65, retries: int = 1) -> Anthropic:
+def _anthropic_client(base: str, timeout: float = 65, retries: int = 1):
+    from anthropic import Anthropic
     return Anthropic(api_key=os.environ["BEDROCK_API_KEY"], base_url=base, timeout=timeout, max_retries=retries)
 
 
@@ -385,6 +387,7 @@ def _format_anthropic_messages(history: list[dict]) -> list[dict]:
 # GPT-OSS (OpenAI-compatible)
 # --------------------------------------------------------------------------
 def _open_stream(client, kwargs, reasoning_effort="low"):
+    from openai import BadRequestError
     global _reasoning_ok
     if reasoning_effort and _reasoning_ok:
         kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
@@ -617,7 +620,7 @@ def run_chat(
             elapsed_ms = round((time.time() - t0) * 1000)
             yield {"type": "meta", "model": cfg["label"], "ms": elapsed_ms}
             return
-        except _RETRYABLE as e:
+        except _retryable_errors() as e:
             if started:
                 raise
             host = base.split("//", 1)[1].split("/", 1)[0]
@@ -636,6 +639,8 @@ def _short(e: Exception) -> str:
 
 
 def diagnose() -> list[dict]:
+    import anthropic
+
     def probe(task):
         key, base, mid = task
         try:
